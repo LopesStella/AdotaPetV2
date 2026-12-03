@@ -1,0 +1,50 @@
+# Build das 4 imagens em paralelo no Cloud Build e push para o Artifact Registry.
+#   gcloud builds submit --config cloudbuild.yaml \
+#     --substitutions=_REGION=southamerica-east1,_REPO=adotapet,_TAG=v1 .
+substitutions:
+  _REGION: southamerica-east1
+  _REPO: adotapet
+  _TAG: latest
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8
+
+steps:
+  - id: build-gateway
+    name: gcr.io/cloud-builders/docker
+    waitFor: ["-"]
+    args: ["build", "-f", "gateway/Dockerfile",
+           "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/gateway:${_TAG}",
+           "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/gateway:latest", "."]
+
+  - id: build-animais
+    name: gcr.io/cloud-builders/docker
+    waitFor: ["-"]
+    args: ["build", "-f", "microsservicos/animais/Dockerfile",
+           "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/ms-animais:${_TAG}",
+           "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/ms-animais:latest", "."]
+
+  - id: build-adocao
+    name: gcr.io/cloud-builders/docker
+    waitFor: ["-"]
+    args: ["build", "-f", "microsservicos/adocao/Dockerfile",
+           "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/ms-adocao:${_TAG}",
+           "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/ms-adocao:latest", "."]
+
+  - id: build-frontend
+    name: gcr.io/cloud-builders/docker
+    waitFor: ["-"]
+    args: ["build", "-f", "frontend/Dockerfile",
+           "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/frontend:${_TAG}",
+           "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/frontend:latest", "."]
+
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/gateway:${_TAG}
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/gateway:latest
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/ms-animais:${_TAG}
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/ms-animais:latest
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/ms-adocao:${_TAG}
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/ms-adocao:latest
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/frontend:${_TAG}
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/frontend:latest

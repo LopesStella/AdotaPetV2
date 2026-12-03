@@ -1,18 +1,43 @@
-
-from concurrent import futures
+import os
 
 import grpc
 from sqlalchemy import select
 
-from microsservicos.adocao.database import Base, SessionLocal, engine
-from microsservicos.adocao.models import Adoption
-from proto import animais_pb2, animais_pb2_grpc
-from proto import adocao_pb2, adocao_pb2_grpc
+from common.logging_config import request_id_var, setup_logging
+
+logger = setup_logging("ms-adocao")
+
+from common.db import wait_for_database  # noqa: E402
+from common.grpc_client import create_channel  # noqa: E402
+from common.grpc_server import run_server  # noqa: E402
+from common.resilience import (  # noqa: E402
+    CircuitBreaker,
+    CircuitOpenError,
+    call_with_resilience,
+)
+from microsservicos.adocao.database import Base, SessionLocal, engine  # noqa: E402
+from microsservicos.adocao.models import Adoption  # noqa: E402
+from proto import animais_pb2, animais_pb2_grpc  # noqa: E402
+from proto import adocao_pb2, adocao_pb2_grpc  # noqa: E402
 
 
-ANIMAL_SERVICE_ADDRESS = "localhost:50051"
+# Local: localhost:50051 | Cloud Run: https://animais-xxxx.a.run.app
+ANIMAL_SERVICE_ADDRESS = os.getenv("ANIMAIS_SERVICE_ADDR", "localhost:50051")
 
 VALID_STATUSES = {"pendente", "aprovada", "rejeitada"}
+
+# Folga (s) reservada para responder ao Gateway antes do prazo dele acabar.
+DEADLINE_MARGIN = float(os.getenv("DEADLINE_MARGIN", "0.7"))
+
+
+def abort_dependency(context, message):
+    """Falha causada pelo serviço de Animais (dependência), não por este.
+
+    O header de trailer avisa o Gateway para NÃO repetir a chamada nem abrir
+    o circuito do serviço de Adoções, que está saudável.
+    """
+    context.set_trailing_metadata((("x-upstream-failure", "animais"),))
+    context.abort(grpc.StatusCode.UNAVAILABLE, message)
 
 
 def to_proto(adoption):
@@ -29,12 +54,37 @@ def to_proto(adoption):
 class AdocaoService(adocao_pb2_grpc.AdocaoServiceServicer):
 
     def __init__(self):
-        self.animal_channel = grpc.insecure_channel(
-            ANIMAL_SERVICE_ADDRESS
-        )
+        self.animal_channel = create_channel(ANIMAL_SERVICE_ADDRESS)
+        self.animal_breaker = CircuitBreaker("animais")
 
         self.animal_client = (
             animais_pb2_grpc.AnimalServiceStub(self.animal_channel)
+        )
+
+    def _call_animais(self, operation, fn, context=None):
+        """Chama o serviço de Animais com retry + circuit breaker.
+
+        GetAnimal, ReserveAnimal e ReleaseAnimal são idempotentes
+        (repetir a mesma reserva para a mesma adoção não tem efeito extra),
+        por isso podem ser repetidas com segurança.
+        """
+        rid = request_id_var.get()
+
+        # Propagação de deadline: as tentativas usam só o tempo que ainda
+        # resta da requisição do Gateway (com folga para responder a ele).
+        budget = None
+        remaining = context.time_remaining() if context is not None else None
+        if remaining is not None:
+            budget = remaining - DEADLINE_MARGIN
+
+        return call_with_resilience(
+            fn,
+            service="animais",
+            operation=operation,
+            breaker=self.animal_breaker,
+            idempotent=True,
+            metadata=(("x-request-id", rid),) if rid else None,
+            time_budget=budget,
         )
 
     def CreateAdoption(self, request, context):
@@ -55,11 +105,19 @@ class AdocaoService(adocao_pb2_grpc.AdocaoServiceServicer):
             )
 
         try:
-            response = self.animal_client.GetAnimal(
-                animais_pb2.GetAnimalRequest(
-                    id=animal_id
+            response = self._call_animais(
+                "GetAnimal",
+                lambda **kw: self.animal_client.GetAnimal(
+                    animais_pb2.GetAnimalRequest(id=animal_id), **kw
                 ),
-                timeout=5,
+                context,
+            )
+
+        except CircuitOpenError:
+            abort_dependency(
+                context,
+                "Microsserviço de Animais indisponível no momento "
+                "(circuit breaker aberto). Tente novamente em instantes.",
             )
 
         except grpc.RpcError as exc:
@@ -69,15 +127,10 @@ class AdocaoService(adocao_pb2_grpc.AdocaoServiceServicer):
                     "Animal não encontrado.",
                 )
 
-            if exc.code() == grpc.StatusCode.UNAVAILABLE:
-                context.abort(
-                    grpc.StatusCode.UNAVAILABLE,
-                    "Microsserviço de Animais indisponível.",
-                )
-
-            context.abort(
-                grpc.StatusCode.INTERNAL,
-                "Falha ao consultar o animal.",
+            abort_dependency(
+                context,
+                "Microsserviço de Animais indisponível. "
+                "Não foi possível validar o animal.",
             )
 
         if not response.animal.available:
@@ -194,12 +247,23 @@ class AdocaoService(adocao_pb2_grpc.AdocaoServiceServicer):
 
             # Aprovação: solicita a reserva via gRPC.
             try:
-                reservation = self.animal_client.ReserveAnimal(
-                    animais_pb2.ReserveAnimalRequest(
-                        animal_id=adoption.animal_id,
-                        adoption_id=adoption.id,
+                reservation = self._call_animais(
+                    "ReserveAnimal",
+                    lambda **kw: self.animal_client.ReserveAnimal(
+                        animais_pb2.ReserveAnimalRequest(
+                            animal_id=adoption.animal_id,
+                            adoption_id=adoption.id,
+                        ),
+                        **kw,
                     ),
-                    timeout=5,
+                    context,
+                )
+
+            except CircuitOpenError:
+                abort_dependency(
+                    context,
+                    "Microsserviço de Animais indisponível no momento. "
+                    "A adoção continua pendente; tente aprovar novamente.",
                 )
 
             except grpc.RpcError as exc:
@@ -221,9 +285,11 @@ class AdocaoService(adocao_pb2_grpc.AdocaoServiceServicer):
                         "Dados da reserva inválidos.",
                     )
 
-                context.abort(
-                    grpc.StatusCode.UNAVAILABLE,
-                    "Não foi possível confirmar a reserva do animal.",
+                abort_dependency(
+                    context,
+                    "Não foi possível confirmar a reserva do animal: "
+                    "Microsserviço de Animais indisponível. "
+                    "A adoção continua pendente.",
                 )
 
             # Reserva realizada: grava a aprovação.
@@ -238,15 +304,25 @@ class AdocaoService(adocao_pb2_grpc.AdocaoServiceServicer):
                 # caso a gravação da adoção falhe.
                 if reservation.newly_reserved:
                     try:
-                        self.animal_client.ReleaseAnimal(
-                            animais_pb2.ReleaseAnimalRequest(
-                                animal_id=adoption.animal_id,
-                                adoption_id=adoption.id,
+                        self._call_animais(
+                            "ReleaseAnimal",
+                            lambda **kw: self.animal_client.ReleaseAnimal(
+                                animais_pb2.ReleaseAnimalRequest(
+                                    animal_id=adoption.animal_id,
+                                    adoption_id=adoption.id,
+                                ),
+                                **kw,
                             ),
-                            timeout=5,
+                            context,
                         )
 
-                    except grpc.RpcError:
+                    except (grpc.RpcError, CircuitOpenError):
+                        logger.error(
+                            "Compensação falhou: reserva do animal %s "
+                            "mantida para reconciliação",
+                            adoption.animal_id,
+                            extra={"event": "compensation_failed"},
+                        )
                         # A reserva mantém o adoption_id para
                         # permitir reconciliação posterior.
                         pass
@@ -264,26 +340,16 @@ class AdocaoService(adocao_pb2_grpc.AdocaoServiceServicer):
 
 
 def serve():
+    wait_for_database(engine)
     Base.metadata.create_all(bind=engine)
 
-    server = grpc.server(
-        futures.ThreadPoolExecutor(max_workers=10)
+    run_server(
+        "adocao",
+        lambda server: adocao_pb2_grpc.add_AdocaoServiceServicer_to_server(
+            AdocaoService(), server
+        ),
+        default_port=50052,
     )
-
-    adocao_pb2_grpc.add_AdocaoServiceServicer_to_server(
-        AdocaoService(),
-        server,
-    )
-
-    server.add_insecure_port("[::]:50052")
-    server.start()
-
-    print("Microsserviço de Adoções iniciado na porta 50052.")
-
-    try:
-        server.wait_for_termination()
-    finally:
-        server.stop(0)
 
 
 if __name__ == "__main__":

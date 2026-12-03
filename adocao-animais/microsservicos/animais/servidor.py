@@ -1,10 +1,14 @@
 
-from concurrent import futures
-
 import grpc
 from sqlalchemy import select, update
 
-from microsservicos.animais.database import Base, SessionLocal, engine
+from common.logging_config import setup_logging
+
+logger = setup_logging("ms-animais")
+
+from common.db import wait_for_database  # noqa: E402
+from common.grpc_server import run_server  # noqa: E402
+from microsservicos.animais.database import Base, SessionLocal, engine  # noqa: E402
 from microsservicos.animais.models import Animal
 from proto import animais_pb2, animais_pb2_grpc
 
@@ -235,23 +239,18 @@ class AnimalService(animais_pb2_grpc.AnimalServiceServicer):
 
 
 def serve():
+    wait_for_database(engine)
+    # As tabelas são criadas pelas migrações (db/migrations). O create_all
+    # é mantido apenas como rede de segurança: não altera tabelas existentes.
     Base.metadata.create_all(bind=engine)
 
-    server = grpc.server(
-        futures.ThreadPoolExecutor(max_workers=10)
+    run_server(
+        "animais",
+        lambda server: animais_pb2_grpc.add_AnimalServiceServicer_to_server(
+            AnimalService(), server
+        ),
+        default_port=50051,
     )
-
-    animais_pb2_grpc.add_AnimalServiceServicer_to_server(
-        AnimalService(),
-        server,
-    )
-
-    server.add_insecure_port("[::]:50051")
-    server.start()
-
-    print("Microsserviço de Animais iniciado na porta 50051.")
-
-    server.wait_for_termination()
 
 
 if __name__ == "__main__":

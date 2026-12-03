@@ -1,0 +1,35 @@
+# Gerado em tempo de execução pelo entrypoint do nginx (envsubst).
+# Variáveis substituídas: ${PORT} e ${API_URL}.
+server {
+    listen       ${PORT};
+    server_name  _;
+    root         /usr/share/nginx/html;
+    index        index.html;
+
+    gzip_static  on;
+    server_tokens off;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    # Configuração dinâmica: URL do Gateway vinda da variável API_URL
+    location = /config.js {
+        default_type application/javascript;
+        add_header Cache-Control "no-store";
+        return 200 'window.APP_CONFIG = { API_URL: "${API_URL}" };';
+    }
+
+    location = /healthz {
+        default_type text/plain;
+        return 200 'ok';
+    }
+
+    location ~* \.(css|js)$ {
+        add_header Cache-Control "public, max-age=300";
+        try_files $uri =404;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

@@ -1,0 +1,45 @@
+# Execução local de toda a arquitetura com contêineres:
+#   cp .env.example .env   (preencha)
+#   docker compose up --build
+# Frontend: http://localhost:8081   Gateway: http://localhost:8080/docs
+services:
+  animais:
+    build: { context: ., dockerfile: microsservicos/animais/Dockerfile }
+    env_file: .env
+    environment:
+      PORT: "50051"
+      LOG_FORMAT: json
+
+  adocao:
+    build: { context: ., dockerfile: microsservicos/adocao/Dockerfile }
+    env_file: .env
+    environment:
+      PORT: "50052"
+      ANIMAIS_SERVICE_ADDR: animais:50051
+      LOG_FORMAT: json
+    depends_on: [animais]
+
+  gateway:
+    build: { context: ., dockerfile: gateway/Dockerfile }
+    env_file: .env
+    environment:
+      PORT: "8080"
+      ANIMAIS_SERVICE_ADDR: animais:50051
+      ADOCAO_SERVICE_ADDR: adocao:50052
+      CORS_ORIGINS: http://localhost:8081
+      LOG_FORMAT: json
+    ports: ["8080:8080"]
+    depends_on: [animais, adocao]
+
+  frontend:
+    build: { context: ., dockerfile: frontend/Dockerfile }
+    environment:
+      API_URL: http://localhost:8080
+    ports: ["8081:8080"]
+    depends_on: [gateway]
+
+  migrate:
+    build: { context: ., dockerfile: microsservicos/animais/Dockerfile }
+    env_file: .env
+    command: ["python", "-m", "scripts.migrate"]
+    profiles: ["tools"]   # docker compose run --rm migrate

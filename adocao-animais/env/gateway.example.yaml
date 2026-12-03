@@ -1,0 +1,12 @@
+# Variáveis do API Gateway. Copie para env/gateway.yaml (NÃO versionar).
+# ANIMAIS_SERVICE_ADDR, ADOCAO_SERVICE_ADDR, CORS_ORIGINS, GRPC_AUTH e
+# PROJECT_ID são preenchidas automaticamente pelo deploy/02-deploy.sh.
+JWT_SECRET: "gere-com: openssl rand -hex 32"
+JWT_EXPIRE_MINUTES: "60"
+DEMO_USERNAME: "admin"
+DEMO_PASSWORD_HASH: "$argon2id$v=19$m=65536,t=3,p=4$COLE_AQUI"
+RETRY_MAX_ATTEMPTS: "4"
+RETRY_BASE_DELAY: "0.2"
+GRPC_TIMEOUT: "5"
+CB_FAILURE_THRESHOLD: "3"
+CB_RESET_TIMEOUT: "20"

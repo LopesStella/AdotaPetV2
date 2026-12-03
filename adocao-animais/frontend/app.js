@@ -1,6 +1,11 @@
 
 const $ = (selector) => document.querySelector(selector);
 
+// URL pública do Gateway no Cloud Run. Vem de /config.js (variável API_URL
+// do serviço de frontend). Vazio = mesma origem (modo desenvolvimento).
+const API_URL = String((window.APP_CONFIG && window.APP_CONFIG.API_URL) || "")
+  .replace(/\/+$/, "");
+
 let token = sessionStorage.getItem("adotapet_token") || "";
 let username = sessionStorage.getItem("adotapet_user") || "";
 let animaisCache = [];
@@ -50,7 +55,7 @@ async function api(path, method = "GET", body = null) {
   let response;
 
   try {
-    response = await fetch(path, {
+    response = await fetch(API_URL + path, {
       method,
       headers,
       body: body === null ? undefined : JSON.stringify(body)
@@ -60,6 +65,19 @@ async function api(path, method = "GET", body = null) {
   }
 
   const data = await response.json().catch(() => ({}));
+
+  // Degradação graciosa: o Gateway avisa quando respondeu com dados em cache.
+  if (path.startsWith("/animais") && method === "GET") {
+    if (response.headers.get("X-Fallback") === "cache") {
+      const age = response.headers.get("X-Data-Age") || "?";
+      showFallback(
+        `⚠️ Microsserviço de Animais indisponível. Exibindo a última lista conhecida (de ${age}s atrás). ` +
+        "Cadastros e alterações de animais estão temporariamente bloqueados."
+      );
+    } else if (response.ok) {
+      showFallback("");
+    }
+  }
 
   if (!response.ok) {
     if (response.status === 401 && path !== "/auth/token") {
@@ -76,6 +94,48 @@ async function api(path, method = "GET", body = null) {
 
   return data;
 }
+
+function showFallback(text) {
+  const banner = $("#fallback-banner");
+  banner.textContent = text;
+  banner.classList.toggle("hidden", !text);
+}
+
+// ---------- Painel de status (tolerância a falhas visível) ----------
+async function refreshStatus() {
+  const set = (svc, state, title) => {
+    const el = document.querySelector(`.svc[data-svc="${svc}"]`);
+    if (!el) return;
+    el.className = `svc ${state}`;
+    el.title = title || "";
+  };
+
+  try {
+    const response = await fetch(API_URL + "/health/dependencies", {
+      cache: "no-store"
+    });
+    const data = await response.json();
+    set("gateway", "up", "Gateway respondendo");
+
+    Object.entries(data.services || {}).forEach(([svc, info]) => {
+      const cb = info.circuit_breaker || {};
+      let state = info.status === "UP" ? "up" : "down";
+      if (cb.state && cb.state !== "FECHADO") state = info.status === "UP" ? "half" : "down";
+      set(
+        svc,
+        state,
+        `${info.status} · ${info.latency_ms} ms · circuit breaker: ${cb.state || "-"}`
+      );
+    });
+  } catch {
+    set("gateway", "down", "Gateway inacessível");
+    set("animais", "unknown", "");
+    set("adocao", "unknown", "");
+  }
+}
+
+refreshStatus();
+setInterval(refreshStatus, 5000);
 
 function showApp() {
   $("#login-section").classList.add("hidden");
@@ -129,7 +189,7 @@ $("#login-form").addEventListener("submit", async (event) => {
     message("#login-message", "");
     showApp();
 
-    await loadAnimals();
+    await loadAnimals().catch(() => {});
     await loadAdoptions();
   } catch (error) {
     message("#login-message", error.message, "error");
@@ -274,8 +334,13 @@ async function loadAdoptions() {
   try {
     // Carrega todos os animais, inclusive os indisponíveis,
     // para identificar corretamente as adoções antigas.
-    const animals = await api("/animais");
-    animaisCache = animals;
+    // Se o serviço de Animais estiver fora, as adoções continuam
+    // sendo listadas (usa os nomes já conhecidos em animaisCache).
+    try {
+      animaisCache = await api("/animais");
+    } catch (error) {
+      console.warn("Animais indisponível ao listar adoções:", error.message);
+    }
 
     const adoptions = await api("/adocoes");
     container.innerHTML = "";
@@ -381,8 +446,6 @@ if (token && username) {
   showApp();
 
   loadAnimals()
-    .then(loadAdoptions)
-    .catch((error) => {
-      console.error("Erro ao carregar dados:", error);
-    });
+    .catch((error) => console.error("Erro ao carregar animais:", error))
+    .finally(loadAdoptions);
 }

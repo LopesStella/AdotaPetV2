@@ -7,6 +7,8 @@
   <title>AdotaPet | Sistema de Adoção</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🐾%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
+  <!-- config.js define a URL do Gateway (gerado no contêiner a partir de API_URL) -->
+  <script src="/config.js"></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -19,6 +21,18 @@
       </div>
     </div>
   </header>
+
+  <!-- Painel de saúde dos serviços (consulta /health/dependencies do Gateway) -->
+  <div id="status-bar" class="status-bar" aria-live="polite">
+    <div class="container status-bar-content">
+      <span class="status-title">Status dos serviços:</span>
+      <span class="svc" data-svc="gateway"><i></i>Gateway</span>
+      <span class="svc" data-svc="animais"><i></i>Animais</span>
+      <span class="svc" data-svc="adocao"><i></i>Adoções</span>
+    </div>
+  </div>
+
+  <div id="fallback-banner" class="fallback-banner hidden" role="alert"></div>
 
   <main class="container">
     <section id="login-section" class="login-card">

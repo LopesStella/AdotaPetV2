@@ -1,0 +1,12 @@
+# Variáveis do banco, compartilhadas pelos microsserviços e pelo job de migração.
+# Copie para env/banco.yaml (NÃO versionar) e preencha.
+DB_HOST: "aws-0-sa-east-1.pooler.supabase.com"   # Supabase > Connect > Session pooler
+DB_PORT: "5432"
+DB_NAME: "postgres"
+DB_USER: "postgres.SEU_PROJECT_REF"
+DB_PASSWORD: "troque-me"
+DB_SSL: "true"
+DB_POOL_SIZE: "2"
+DB_MAX_OVERFLOW: "1"
+# Para Cloud SQL, comente DB_HOST/DB_PORT e use:
+# CLOUDSQL_INSTANCE: "projeto:regiao:instancia"
